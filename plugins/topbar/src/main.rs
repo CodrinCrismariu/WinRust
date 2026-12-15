@@ -21,6 +21,7 @@ use winrust_common as i18n;
 use winrust_common::style::{Style, card, on_accent, pal, rgb, style, ui_face};
 mod clip;
 mod widgets; // the mods' widgets on the bar
+mod clipboard; // the Win+V panel
 mod hist;
 mod fly;
 mod file_manager;
@@ -154,12 +155,23 @@ const KEYB: i32 = -17; // touch keyboard button, in the same pill (#195)
 // The right group: the language label, then one pill with the wifi, the volume and (on a laptop) the battery with its
 // percentage. layout() adds these up and paint() draws them at the same offsets, so the group is as wide as it draws.
 const SYS_LANG: i32 = 42; // the language label's slot
-const SYS_WIFI: i32 = 32; // the wifi icon's slot
-const SYS_VOL: i32 = 22; // the volume glyph
+const SYS_WIFI: i32 = 36; // the wifi icon's slot
+const SYS_VOL: i32 = 28; // the volume glyph's slot
+const SYS_BAT_PAD: i32 = 5; // air before the battery: the same gap to the volume glyph as the glyph has to the wifi
 const SYS_BAT_W: i32 = 22; // the battery itself
-const SYS_BAT_PCT: i32 = 40; // the percentage next to it
-const SYS_BAT: i32 = SYS_BAT_W + 8 + SYS_BAT_PCT; // 70: the battery and the percentage
-const SYS_END: i32 = 2; // air after the last icon, inside the pill
+const SYS_END: i32 = 8; // air after the last icon, inside the pill
+/// The percentage next to the battery: as wide as its digits, so the pill ends with the same air as it starts.
+fn sys_bat_pct() -> i32 {
+    match BAT.get().0 {
+        100.. => 32,
+        10.. => 26,
+        _ => 19,
+    }
+}
+/// The battery and the percentage.
+fn sys_bat() -> i32 {
+    SYS_BAT_PAD + SYS_BAT_W + 8 + sys_bat_pct()
+}
 const CLOCK_PAD: i32 = 10; // air on each side of the clock block
 const CLOCK_MIN: i32 = 72; // a short date ("1/1/2026") must not make the block hug its edges
 const SYS_GRP: i32 = -11; // hover key of the one pill around wifi + volume + battery (they open the same panel)
@@ -380,7 +392,7 @@ fn bar_h() -> i32 {
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
 fn sys_w() -> i32 {
-    sc(SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 })
+    sc(SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { sys_bat() } else { 0 })
 }
 /// Width and height of `s` in the font `f` of `dc`.
 unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
@@ -3242,13 +3254,13 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     if pct >= 0 {
         let col = if ac { GOOD } else if pct <= 15 { BAD } else { pal().text };
         let (bw, bh) = (icon_sc(SYS_BAT_W), icon_sc(11));
-        let (bx, by) = (cx - bw / 2 - sc(1), y1 + sc(SYS_VOL));
+        let (bx, by) = (cx - bw / 2 - sc(1), y1 + sc(SYS_VOL + SYS_BAT_PAD));
         fill(dc, RECT { left: bx, top: by, right: bx + bw, bottom: by + bh }, col, sc(4));
         fill(dc, RECT { left: bx + sc(1), top: by + sc(1), right: bx + bw - sc(1), bottom: by + bh - sc(1) }, mix(pal().bg, pal().hover, tg), sc(3));
         battery_level(dc, RECT { left: bx, top: by, right: bx + bw, bottom: by + bh }, pct, ac, col);
         fill(dc, RECT { left: bx + bw + sc(1), top: by + sc(3), right: bx + bw + sc(3), bottom: by + bh - sc(3) }, col, sc(1));
         SelectObject(dc, f_small);
-        text(dc, &format!("{pct}%"), cell(y1 + sc(SYS_VOL + SYS_BAT_W + 8), sc(18)), pal().text, DT_CENTER);
+        text(dc, &format!("{pct}%"), cell(y1 + sc(SYS_VOL + SYS_BAT_PAD + SYS_BAT_W + 8), sc(18)), pal().text, DT_CENTER);
     }
 
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
@@ -3583,7 +3595,7 @@ unsafe fn paint(hwnd: HWND) {
     text(dc, vg, cell(xv, sc(SYS_VOL)), if muted { BAD } else { pal().text }, DT_CENTER);
     let (pct, ac) = BAT.get();
     if pct >= 0 {
-        let x = xv + sc(SYS_VOL);
+        let x = xv + sc(SYS_VOL + SYS_BAT_PAD);
         let col = if ac { GOOD } else if pct <= 15 { BAD } else { pal().text };
         let (bw, bh) = (icon_sc(SYS_BAT_W), icon_sc(11));
         let by = mid - bh / 2;
@@ -3592,7 +3604,7 @@ unsafe fn paint(hwnd: HWND) {
         battery_level(dc, RECT { left: x, top: by, right: x + bw, bottom: by + bh }, pct, ac, col);
         fill(dc, RECT { left: x + bw + sc(1), top: by + sc(3), right: x + bw + sc(3), bottom: by + bh - sc(3) }, col, sc(1)); // terminal nub
         SelectObject(dc, f_txt);
-        text(dc, &format!("{pct}%"), cell(x + bw + sc(8), sc(SYS_BAT_PCT)), pal().text, DT_LEFT);
+        text(dc, &format!("{pct}%"), cell(x + bw + sc(8), sc(sys_bat_pct() + 6)), pal().text, DT_LEFT);
     }
 
     // time (semibold) over the date (dimmed); the cell is as wide as the wider line, so both get the same air
@@ -4560,9 +4572,9 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         SHOWDESK => l.clock.1 + sc(3),
         POW_R | POW_S | KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
         LANG => l.sys.0 + sc(21),
-        WIFI_I => l.sys.0 + sc(58),
-        VOL_I => l.sys.0 + sc(90),
-        BAT_I => l.sys.0 + sc(130),
+        WIFI_I => l.sys.0 + sc(SYS_LANG + SYS_WIFI / 2),
+        VOL_I => l.sys.0 + sc(SYS_LANG + SYS_WIFI + SYS_VOL / 2),
+        BAT_I => l.sys.0 + sc(SYS_LANG + SYS_WIFI + SYS_VOL + sys_bat() / 2),
         t if (TAPP..TAPP + 100).contains(&t) => l.apps.0 + (t - TAPP) * sc(24) + sc(12),
         i => l.btn_pos(i) + l.btn_width(i) / 2,
     }
@@ -4667,11 +4679,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         ALT_TAB => alt_tab(wp == 1),
         WIN_NUM => win_num(wp),
         WIN_X => start_menu(),
-        WIN_V => {
-            let (x, w) = bar_x_w();
-            hist::show(hwnd, x + w / 2);
+        WIN_V => clipboard::toggle(),
+        0x031D => {
+            hist::on_update(hwnd); // WM_CLIPBOARDUPDATE
+            clipboard::changed();
         }
-        0x031D => hist::on_update(hwnd), // WM_CLIPBOARDUPDATE
         NEXT_LANG => next_lang(hwnd, wp == 1),
         TILE_WINDOWS => tile_windows(),
         ALT_UP if wp == 2 => alt_close(SW.with_borrow(|(_, i)| *i)),
@@ -4859,7 +4871,15 @@ fn main() {
             screenshot();
             return;
         }
-        // `topbar --preview quick|wifi|menu|settings`: one flyout (or the settings window) on its own (no bar, no hooks), to look
+        // `topbar --clipboard-check <file>`: can this process read Windows' clipboard history? Counts only, no contents.
+        if let Some(to) = std::env::args().skip_while(|a| a != "--clipboard-check").nth(1) {
+            let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
+            inp.GdiplusVersion = 1;
+            GdiplusStartup(&mut tok, &inp, null_mut());
+            let _ = std::fs::write(to, clipboard::check());
+            return;
+        }
+        // `topbar --preview quick|wifi|menu|settings|clipboard|history`: one flyout (or the settings window) on its own (no bar, no hooks), to look
         // at a style change; the process is closed by hand
         if let Some(p) = std::env::args().skip_while(|a| a != "--preview").nth(1) {
             SetProcessDPIAware();
@@ -4868,7 +4888,13 @@ fn main() {
             GdiplusStartup(&mut tok, &inp, null_mut());
             fly::init(GetModuleHandleW(null()));
             fly::PREVIEW.store(true, Relaxed);
-            if p == "settings" {
+            if p == "clipboard" || p == "history" {
+                clipboard::SAMPLES.set(p == "clipboard"); // made-up entries, or the real ones; neither can be changed
+                let dc = GetDC(null_mut());
+                SCALE.set(GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0);
+                ReleaseDC(null_mut(), dc);
+                clipboard::toggle();
+            } else if p == "settings" {
                 settings::bar_settings();
             } else if p == "menu" {
                 // an app button's menu with three windows, laid out like app_menu's; nothing in it acts
@@ -5236,7 +5262,10 @@ mod tests {
         BAT.set((-1, false)); // a desktop: no battery in the group
         assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END);
         BAT.set((80, false));
-        assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + SYS_BAT + SYS_END);
+        assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + sys_bat() + SYS_END);
+        let two = sys_w();
+        BAT.set((100, false));
+        assert!(sys_w() > two, "100% needs more room than 80%");
         BAT.set((-1, false));
     }
 

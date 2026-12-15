@@ -1,11 +1,9 @@
-//! Win+V without Explorer (#171): the bar listens to the clipboard and keeps the last texts copied; Win+V lists them in a menu
-//! and the picked one is put back on the clipboard and pasted into the window that had the focus. Text only, in memory only:
-//! nothing is written to disk, and copies a password manager marks as private are not kept.
+//! The texts copied while the bar runs, in memory only: what Win+V lists when Windows' own clipboard history is switched off
+//! (see `clipboard`). Copies a password manager marks as private are not kept.
 use std::cell::RefCell;
 use windows_sys::Win32::{
     Foundation::*,
     System::{DataExchange::*, Memory::*},
-    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 const MAX: usize = 25;
@@ -57,7 +55,7 @@ pub unsafe fn on_update(bar: HWND) {
     }
 }
 
-unsafe fn set_text(bar: HWND, s: &str) -> bool {
+pub unsafe fn set_text(bar: HWND, s: &str) -> bool {
     let w: Vec<u16> = s.encode_utf16().chain([0]).collect();
     let g = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
     if g.is_null() {
@@ -79,32 +77,16 @@ unsafe fn set_text(bar: HWND, s: &str) -> bool {
     ok
 }
 
-/// One line of the menu: the text on one line, cut to a readable length.
-fn label(s: &str) -> String {
-    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() > 60 { format!("{}…", one.chars().take(60).collect::<String>()) } else { one }
+pub fn texts() -> Vec<String> {
+    HIST.with_borrow(|v| v.clone())
 }
 
-/// Win+V: the history as a menu at the middle of the bar; the pick is pasted into the window that was in front.
-pub unsafe fn show(bar: HWND, cx: i32) {
-    let target = GetForegroundWindow();
-    let v = HIST.with_borrow(|v| v.clone());
-    if v.is_empty() {
-        let items = vec![crate::fly::MItem::new(winrust_common::t!("Буфер обмена пуст: скопируйте текст", "The clipboard history is empty: copy some text", ja: "クリップボードの履歴は空です。テキストをコピーしてください", pt: "O histórico da área de transferência está vazio: copie um texto", zh: "剪贴板历史为空：请复制一些文本", es: "El historial del portapapeles está vacío: copia algún texto", de: "Der Zwischenablageverlauf ist leer: Kopieren Sie etwas Text", fr: "L’historique du presse-papiers est vide : copiez du texte", tr: "Pano geçmişi boş: bir şeyler kopyala", tw: "剪貼簿歷程記錄是空的：請複製一些文字"))];
-        return crate::fly::menu(cx, None, items, |_| {});
-    }
-    let mut items: Vec<crate::fly::MItem> = v.iter().map(|s| crate::fly::MItem::new(label(s))).collect();
-    items.push(crate::fly::MItem::new(winrust_common::t!("Очистить всё", "Clear all", ja: "すべてクリア", pt: "Limpar tudo", zh: "全部清除", es: "Borrar todo", de: "Alle löschen", fr: "Tout effacer", tr: "Hepsini temizle", tw: "全部清除")).sep());
-    let bar = bar as usize;
-    crate::fly::menu(cx, None, items, move |i| {
-        let Some(s) = v.get(i) else {
-            return HIST.with_borrow_mut(|h| h.clear());
-        };
-        if set_text(bar as HWND, s) && !target.is_null() {
-            crate::force_fg(target);
-            crate::keys(&[VK_CONTROL, b'V' as u16]);
-        }
-    });
+pub fn forget(s: &str) {
+    HIST.with_borrow_mut(|v| v.retain(|x| x != s));
+}
+
+pub fn clear() {
+    HIST.with_borrow_mut(|v| v.clear());
 }
 
 #[cfg(test)]
@@ -120,7 +102,5 @@ mod tests {
             super::push(&mut v, i.to_string());
         }
         assert_eq!((v.len(), v[0].as_str()), (25, "39"));
-        assert_eq!(super::label("x\n  y\tz"), "x y z");
-        assert!(super::label(&"й".repeat(100)).ends_with('…'));
     }
 }

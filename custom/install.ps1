@@ -3,7 +3,7 @@
 # The files it replaces are kept in custom\backup; install.ps1 -Restore puts them back.
 param([switch]$Restore)
 $ErrorActionPreference = 'Stop'
-$files = @{ 'topbar.exe' = "$env:ProgramFiles\topbar\topbar.exe"; 'rust-explorer.exe' = "$env:ProgramFiles\rust-explorer\rust-explorer.exe" }
+$files = @{ 'topbar.exe' = "$env:ProgramFiles\topbar\topbar.exe"; 'reshell.exe' = "$env:ProgramFiles\topbar\reshell.exe"; 'rust-explorer.exe' = "$env:ProgramFiles\rust-explorer\rust-explorer.exe" }
 $from = if ($Restore) { "$PSScriptRoot\backup" } else { "$PSScriptRoot\out" }
 $use = @($files.Keys | Where-Object { (Test-Path "$from\$_") -and (Test-Path $files[$_]) })
 if (-not $use) { throw "nothing to install in $from" }
