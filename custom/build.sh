@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Builds topbar.exe and the re-iconed rust-explorer.exe into custom/out. Git Bash, no admin.
+# Uses the portable toolchain in $TOOLCHAIN (default: ../toolchain next to the repo) when there is one, else cargo from PATH.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"; root="$(dirname "$here")"
+T="${TOOLCHAIN:-$(dirname "$root")/toolchain}"
+if [ -d "$T/cargo/bin" ]; then
+  W="$(cygpath -m "$T")"; export RUSTUP_HOME="$W/rustup" CARGO_HOME="$W/cargo"
+  m="$(ls -d "$T"/mingw/*/ | head -1)"; export PATH="$T/cargo/bin:${m}bin:$PATH"
+  export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
+fi
+cd "$root"; cargo build --release --locked -p topbar
+mkdir -p "$here/out"; cp target/release/topbar.exe "$here/out/topbar.exe"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$here/explorer-icon.ps1")"
+ls -la "$here/out"
