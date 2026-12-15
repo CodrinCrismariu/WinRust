@@ -1177,6 +1177,12 @@ fn wifi_rows() -> (Vec<(i32, i32)>, Option<i32>, i32) {
 
 /// Quick settings: how many slider rows (volume, plus brightness on a laptop).
 const TILES: u8 = 9; // a 3x3 grid
+const CAPTIONS: u8 = 5; // custom: the live captions tile is not shown; it holds the empty last place
+
+/// The order with the hidden tile moved to the last place.
+fn hide_captions(o: [u8; TILES as usize]) -> [u8; TILES as usize] {
+    moved(o, CAPTIONS, o[TILES as usize - 1])
+}
 
 // the tiles can be dragged into another order (#166)
 thread_local! {
@@ -1219,7 +1225,7 @@ fn moved(mut o: [u8; TILES as usize], tile: u8, onto: u8) -> [u8; TILES as usize
 
 fn order() -> [u8; TILES as usize] {
     ORDER.get().unwrap_or_else(|| {
-        let o = parse_order(&std::fs::read_to_string(order_file()).unwrap_or_default());
+        let o = hide_captions(parse_order(&std::fs::read_to_string(order_file()).unwrap_or_default()));
         ORDER.set(Some(o));
         o
     })
@@ -1244,7 +1250,7 @@ fn tile_at(id: u8) -> (i32, i32) {
 
 /// The tile whose place is under client point `x, y`.
 fn tile_under(x: i32, y: i32) -> Option<u8> {
-    (0..TILES).find(|&i| {
+    (0..TILES).filter(|&i| i != CAPTIONS).find(|&i| {
         let (l, t) = tile_at(i);
         let rc = r(l, t, l + TILE_W, t + TILE_H);
         x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
@@ -1356,7 +1362,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
         Kind::Quick => {
             // a 3x3 grid of tiles; Wi-Fi, Bluetooth and the hotspot have a round "more" button in the corner (found first: act_at searches backwards)
             let mut v = vec![];
-            for i in 0..TILES {
+            for i in (0..TILES).filter(|&i| i != CAPTIONS) {
                 let (tl, tt) = tile_at(i);
                 v.push((r(tl, tt, tl + TILE_W, tt + TILE_H), Act::Tile(i)));
                 if let Some(a) = more(i) {
@@ -2319,7 +2325,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let drawn = tiles_drawn();
             let lifted = TILE_GRAB.get().filter(|&g| dragging(g)).map(|g| g.0 as usize);
             // the dragged tile last, so it passes over the others
-            let mut ids: Vec<usize> = (0..tiles.len()).filter(|&i| Some(i) != lifted).collect();
+            let mut ids: Vec<usize> = (0..tiles.len()).filter(|&i| i != CAPTIONS as usize && Some(i) != lifted).collect();
             ids.extend(lifted);
             for i in ids {
                 let (glyph, label, sub) = &tiles[i];
@@ -3394,6 +3400,8 @@ mod tile_tests {
         assert_eq!(parse_order(""), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(parse_order("2 2 99 x 0"), [2, 0, 1, 3, 4, 5, 6, 7, 8]);
         let o = parse_order("");
+        assert_eq!(super::hide_captions(o), [0, 1, 2, 3, 4, 6, 7, 8, 5]);
+        assert_eq!(super::hide_captions(parse_order("0 1 4 2 6 7 3 8 5")), [0, 1, 4, 2, 6, 7, 3, 8, 5]);
         assert_eq!(moved(o, 0, 2), [1, 2, 0, 3, 4, 5, 6, 7, 8]);
         assert_eq!(moved(o, 8, 0), [8, 0, 1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(moved(o, 4, 4), o);
