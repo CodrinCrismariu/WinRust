@@ -186,16 +186,23 @@ thread_local! {
     pub(crate) static PVWND: Cell<HWND> = const { Cell::new(null_mut()) };
     static PV: RefCell<(Vec<HWND>, Vec<RECT>, Vec<Option<Thumbnail>>, Option<usize>)> = const { RefCell::new((Vec::new(), Vec::new(), Vec::new(), None)) };
     static PV_BTN: Cell<i32> = const { Cell::new(NONE) };
+    static PV_BAR: Cell<HWND> = const { Cell::new(null_mut()) }; // the other monitor's bar the previews belong to; null: the main bar
     static PV_AWAY: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Shows the windows of app button `btn` as live previews above it. False when it has no windows (the caller shows the tip).
 pub(crate) unsafe fn show_preview(btn: i32, cx: i32) -> bool {
     let wins: Vec<HWND> = BTNS.with_borrow(|b| b.get(btn as usize).map(|b| b.wins.clone()).unwrap_or_default()).into_iter().filter(|&w| IsWindow(w) != 0).collect();
+    show_windows(null_mut(), btn, cx, wins)
+}
+
+/// The same for a button of `bar` (null: the main bar), showing `wins`; `cx` is the button's middle in screen pixels.
+pub(crate) unsafe fn show_windows(bar: HWND, btn: i32, cx: i32, wins: Vec<HWND>) -> bool {
     let pv = PVWND.get();
     if wins.is_empty() || pv.is_null() || btn <= 0 {
         return false;
     }
+    PV_BAR.set(bar);
     PV_BTN.set(btn);
     PV_AWAY.set(0);
     layout(pv, wins, cx);
@@ -205,7 +212,8 @@ pub(crate) unsafe fn show_preview(btn: i32, cx: i32) -> bool {
 
 unsafe fn layout(pv: HWND, wins: Vec<HWND>, cx: i32) {
     let pad = sc(GAP);
-    let (scw, sch) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    let other = second::place_of(PV_BAR.get()); // (monitor, bar) when the previews belong to another monitor's bar
+    let (scw, sch) = other.map_or_else(|| (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)), |(m, _)| (m.right - m.left, m.bottom - m.top));
     let (mut rects, tw, th) = grid(wins.len(), scw - sc(16) - 2 * pad, sch / 2, sc(CARD_W), sc(CARD_H), sc(GAP));
     rects.iter_mut().for_each(|r| *r = RECT { left: r.left + pad, top: r.top + pad, right: r.right + pad, bottom: r.bottom + pad });
     let (w, h) = (tw + 2 * pad, th + 2 * pad);
@@ -213,7 +221,10 @@ unsafe fn layout(pv: HWND, wins: Vec<HWND>, cx: i32) {
     let mut ids = old.2;
     unregister(pv, &mut ids);
     SetWindowRgn(pv, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(18), rr(18)), 1);
-    if vert() {
+    if let Some((m, b)) = other {
+        let x = (cx - w / 2).min(m.right - w - sc(4)).max(m.left + sc(4));
+        SetWindowPos(pv, HWND_TOPMOST, x, if at_top() { b.bottom + sc(6) } else { b.top - h - sc(6) }, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else if vert() {
         let y = (cx - h / 2).min(sch - h - sc(4)).max(sc(4));
         SetWindowPos(pv, HWND_TOPMOST, side_x(w), y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     } else {
@@ -235,6 +246,7 @@ pub(crate) unsafe fn hide_preview() {
     let (_, _, mut ids, _) = PV.take();
     unregister(pv, &mut ids);
     PV_BTN.set(NONE);
+    PV_BAR.set(null_mut());
 }
 
 pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -260,7 +272,7 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
                 } else {
                     let mut wr: RECT = zeroed();
                     GetWindowRect(hwnd, &mut wr);
-                    layout(hwnd, rest, if vert() { (wr.top + wr.bottom) / 2 } else { (wr.left + wr.right) / 2 });
+                    layout(hwnd, rest, if vert() && PV_BAR.get().is_null() { (wr.top + wr.bottom) / 2 } else { (wr.left + wr.right) / 2 });
                 }
             } else {
                 hide_preview();
@@ -273,7 +285,9 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             let mut wr: RECT = zeroed();
             GetWindowRect(hwnd, &mut wr);
             let inside = pt.x >= wr.left && pt.x < wr.right && pt.y >= wr.top && pt.y < wr.bottom;
-            if inside || HOT.get() == PV_BTN.get() {
+            let bar = PV_BAR.get();
+            let on_button = if bar.is_null() { HOT.get() == PV_BTN.get() } else { second::is_hot(bar, PV_BTN.get()) };
+            if inside || on_button {
                 PV_AWAY.set(0);
             } else if PV_AWAY.get() == 0 {
                 PV_AWAY.set(now_ms());

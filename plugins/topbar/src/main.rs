@@ -333,6 +333,7 @@ thread_local! {
     static TAPPS: RefCell<Vec<TIcon>> = const { RefCell::new(Vec::new()) };
     static SHOWN: RefCell<Option<Vec<String>>> = const { RefCell::new(None) }; // tray icons kept on the bar (by exe); None = none: every tray icon lives in the chevron flyout
     static TRAYFLY: Cell<HWND> = const { Cell::new(null_mut()) };
+    static TF_BAR: Cell<HWND> = const { Cell::new(null_mut()) }; // the other monitor's bar the tray flyout opened from; null: the main bar
     static TRAY_MENU_OWNER: Cell<u32> = const { Cell::new(0) };
     static TF_ANIM: Cell<(u64, i32, i32)> = const { Cell::new((0, 0, 0)) }; // tray flyout: when it opened, its final x, y
     static FHOT: Cell<i32> = const { Cell::new(-1) };
@@ -423,6 +424,10 @@ fn fly_size() -> (usize, i32, i32) {
 
 /// Screen position of the tray overflow for its current size.
 unsafe fn fly_pos(fw: i32, fh: i32) -> (i32, i32) {
+    if let Some((m, b)) = second::place_of(TF_BAR.get()) {
+        let x = (second::chevron_x(TF_BAR.get()) - fw / 2).min(m.right - fw - sc(8)).max(m.left + sc(8));
+        return (x, if at_top() { b.bottom + sc(8) } else { b.top - sc(8) - fh });
+    }
     let scr = GetSystemMetrics(SM_CXSCREEN);
     let (bx, bw) = bar_x_w();
     let cx = bx + layout(if vert() { axis_len() } else { bw }).apps.0 + sc(12); // above the chevron
@@ -449,12 +454,13 @@ unsafe fn fly_refresh() {
     InvalidateRect(w, null(), 0);
 }
 
-unsafe fn fly_toggle() {
+unsafe fn fly_toggle(from: HWND) {
     let w = TRAYFLY.get();
-    if IsWindowVisible(w) != 0 {
+    if IsWindowVisible(w) != 0 && TF_BAR.get() == from {
         hide_tray_flyout(w);
         return;
     }
+    TF_BAR.set(from);
     TRAY_MENU_OWNER.set(0);
     let (_, fw, fh) = fly_size();
     FHOT.set(-1);
@@ -464,6 +470,7 @@ unsafe fn fly_toggle() {
     SetLayeredWindowAttributes(w, 0, 0, LWA_ALPHA); // tf_step fades it in
     SetWindowPos(w, HWND_TOPMOST, x, y + tf_slide(0.0), fw, fh, SWP_SHOWWINDOW);
     InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0); // the bar's chevron turns with it
+    second::invalidate();
     SetTimer(w, 1, 15, None);
     SetForegroundWindow(w); // Escape dismisses the panel while it has focus
 }
@@ -475,6 +482,7 @@ unsafe fn hide_tray_flyout(window: HWND) {
     let bar = BAR.load(Relaxed) as HWND;
     if !bar.is_null() {
         InvalidateRect(bar, null(), 0); // the bar's chevron turns with it
+        second::invalidate();
     }
 }
 
@@ -3197,7 +3205,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     fill(dc, RECT { left: cx - sc(9), top: l.apps.0 - sc(5), right: cx + sc(9), bottom: l.apps.0 - sc(5) + 1 }, pal().line, 0);
 
     glow(dc, TAPP, hot == TAPP, cell(l.apps.0, sc(24)), pal().bg, pal().hover, sc(8));
-    let turn = ease(hv(TF_KEY, IsWindowVisible(TRAYFLY.get()) != 0));
+    let turn = ease(hv(TF_KEY, IsWindowVisible(TRAYFLY.get()) != 0 && TF_BAR.get().is_null()));
     chevron(dc, cx, l.apps.0 + sc(12), icon_sc(5), if left { 90.0 } else { 270.0 } + 180.0 * turn, mix(pal().text, pal().accent, turn));
     SelectObject(dc, f_txt);
     let bar = bar_idx();
@@ -3535,7 +3543,7 @@ unsafe fn paint(hwnd: HWND) {
     // tray apps
     glow(dc, TAPP, hot == TAPP, cell(l.apps.0, sc(24)), pal().bg, pal().hover, sc(8));
     SelectObject(dc, f_glyph);
-    let open_tf = IsWindowVisible(TRAYFLY.get()) != 0;
+    let open_tf = IsWindowVisible(TRAYFLY.get()) != 0 && TF_BAR.get().is_null();
     let turn = ease(hv(TF_KEY, open_tf)); // the chevron turns over as the flyout opens, and back
     let cc = cell(l.apps.0, sc(24));
     chevron(dc, (cc.left + cc.right) / 2, mid, icon_sc(5), if at_top() { 180.0 } else { 0.0 } + 180.0 * turn, mix(pal().text, pal().accent, turn));
@@ -4452,7 +4460,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
             let slot = (h - TAPP) as usize;
             if slot == 0 {
                 if left {
-                    fly_toggle();
+                    fly_toggle(null_mut());
                 } else if !mid {
                     choose_shown(); // right-click / two-finger tap: manage which icons stay on the bar
                 }

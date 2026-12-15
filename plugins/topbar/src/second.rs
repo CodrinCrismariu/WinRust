@@ -1,7 +1,7 @@
 //! topbar: a bar on every other monitor (#124), like Windows 11's: Start, the same pins and windows, the clock, and the
 //! tray icons chosen for that monitor (#305). The system group stays on the primary one.
-//! shortcut: always horizontal (a side bar or the dock is a plain strip here), the primary monitor's scale, no tooltips,
-//! previews or app menus; a button with several windows steps through them.
+//! shortcut: always horizontal (a side bar or the dock is a plain strip here), the primary monitor's scale, no tooltips
+//! or app menus; a button with several windows steps through them, and resting on one shows its windows' previews.
 use super::*;
 use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HMONITOR};
 
@@ -29,6 +29,55 @@ pub(crate) fn set_enabled(on: bool) {
 
 fn bars() -> Vec<(HWND, [i32; 4])> {
     BARS.with_borrow(|b| b.clone())
+}
+
+/// (monitor, bar) in screen pixels when `bar` is one of ours; None for the main bar (null).
+pub(crate) unsafe fn place_of(bar: HWND) -> Option<(RECT, RECT)> {
+    let m = bars().into_iter().find(|b| b.0 == bar)?.1;
+    let mut b: RECT = zeroed();
+    (GetWindowRect(bar, &mut b) != 0).then_some((rect(m), b))
+}
+
+/// The pointer rests on button `btn` of `bar`.
+pub(crate) fn is_hot(bar: HWND, btn: i32) -> bool {
+    HOT.get() == (bar, btn)
+}
+
+/// The middle of this bar's hidden icons arrow, in screen pixels.
+pub(crate) unsafe fn chevron_x(bar: HWND) -> i32 {
+    let mut b: RECT = zeroed();
+    GetWindowRect(bar, &mut b);
+    b.left + tray_x(b.right - b.left, icons(bar).len(), 0) + sc(TRAY_W) / 2
+}
+
+/// A button as wide as the main bar's: the icon plus the same air on both sides.
+fn button_w() -> i32 {
+    icon_px() + 2 * sc(8)
+}
+
+/// The windows button `i` of this bar stands for.
+unsafe fn windows_of(hwnd: HWND, i: i32) -> Vec<HWND> {
+    let mut wins = BTNS.with_borrow(|b| b.get(i as usize).map(|b| b.wins.clone())).unwrap_or_default();
+    if crate::opt(crate::Opt::OwnMonitor) != 0 {
+        wins.retain(|&w| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+    }
+    wins
+}
+
+/// The pointer has rested on a button for a moment: its windows' live previews, or none for anything else.
+unsafe fn rested(hwnd: HWND) {
+    let (bar, i) = HOT.get();
+    if bar != hwnd || i == NONE || fly::any_open() || IsWindowVisible(TRAYFLY.get()) != 0 {
+        return;
+    }
+    let mut b: RECT = zeroed();
+    GetWindowRect(hwnd, &mut b);
+    let list = shown(hwnd);
+    let slot = list.iter().position(|&k| k as i32 == i).and_then(|s| slots(b.right - b.left, &list).get(s).copied());
+    let wins: Vec<HWND> = if i > 0 { windows_of(hwnd, i).into_iter().filter(|&w| IsWindow(w) != 0).collect() } else { vec![] };
+    if !slot.is_some_and(|(x, w)| thumbs::show_windows(hwnd, i, b.left + x + w / 2, wins)) {
+        thumbs::hide_preview();
+    }
 }
 
 fn rect([left, top, right, bottom]: [i32; 4]) -> RECT {
@@ -152,7 +201,7 @@ fn clock_w() -> i32 {
 }
 
 const CHEV: i32 = -20; // chooses the tray icons of this monitor
-const TRAY_W: i32 = 28; // one tray cell, logical px
+const TRAY_W: i32 = 24; // one tray cell, logical px
 
 /// topbar-tray-monitors.txt: one "left,top<TAB>icon key" line per icon kept on a monitor.
 fn kept(file: &str, monitor: [i32; 4]) -> Vec<String> {
@@ -249,7 +298,7 @@ unsafe fn shown(w: HWND) -> Vec<usize> {
 
 unsafe fn geometry(width: i32, n: i32) -> (i32, i32, i32) {
     let tray = TAPPS.with_borrow(|t| t.len().min(8)) as i32 * sc(TRAY_W); // shortcut: room for 8 kept icons before they meet the buttons
-    let (x0, bw) = row(width, n, sc(4), sc(44), clock_w() + tray, i18n::style::align_left());
+    let (x0, bw) = row(width, n, sc(4), button_w(), clock_w() + tray, i18n::style::align_left());
     (x0, bw, n)
 }
 
@@ -343,7 +392,7 @@ unsafe fn paint(hwnd: HWND) {
                 fill(dc, r, mix(pal().bg, pal().text, 0.05), sc(8));
             }
             if i == 0 {
-                let (t, g, cx) = (sc(8), sc(1).max(1), (r.left + r.right) / 2);
+                let (t, g, cx) = (icon_sc(8), sc(1).max(1), (r.left + r.right) / 2);
                 for (dx, dy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
                     let (px, py) = (cx + if dx < 0 { -t - g } else { g }, mid + if dy < 0 { -t - g } else { g });
                     fill(dc, RECT { left: px, top: py, right: px + t, bottom: py + t }, pal().accent, sc(3));
@@ -388,7 +437,10 @@ unsafe fn paint(hwnd: HWND) {
     if hot == CHEV {
         fill(dc, cell(0), pal().hover, sc(8));
     }
-    text(dc, if at_top() { "⌄" } else { "⌃" }, cell(0), pal().dim, DT_CENTER);
+    // the same arrow as the main bar's, turned over while the hidden icons are open from here
+    let open = TF_BAR.get() == hwnd && IsWindowVisible(TRAYFLY.get()) != 0;
+    let deg = if at_top() != open { 180.0 } else { 0.0 };
+    chevron(dc, (cell(0).left + cell(0).right) / 2, mid, icon_sc(5), deg, if open { pal().accent } else { pal().text });
     TAPPS.with_borrow(|t| {
         for (k, &i) in kept.iter().enumerate() {
             let r = cell(k + 1);
@@ -430,13 +482,10 @@ unsafe fn panel(hwnd: HWND, kind: fly::Kind) {
 unsafe fn press_button(hwnd: HWND, i: i32, msg: u32) {
     match i {
         CLOCK if msg == WM_LBUTTONDOWN => panel(hwnd, fly::Kind::Cal),
-        CHEV if msg == WM_LBUTTONDOWN => choose(hwnd),
+        CHEV if msg == WM_LBUTTONDOWN => fly_toggle(hwnd), // right click chooses the icons, like on the main bar
         0 if msg == WM_LBUTTONDOWN => panel(hwnd, fly::Kind::Start),
         1.. => {
-            let mut wins = BTNS.with_borrow(|b| b.get(i as usize).map(|b| b.wins.clone())).unwrap_or_default();
-            if crate::opt(crate::Opt::OwnMonitor) != 0 {
-                wins.retain(|&w| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
-            }
+            let wins = windows_of(hwnd, i);
             let at = wins.iter().position(|&w| w == GetForegroundWindow());
             match msg {
                 // several windows: the next one each click (the list menu belongs to the primary bar)
@@ -475,13 +524,23 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             TrackMouseEvent(&mut tme);
             let now = (hwnd, hit(hwnd, x));
             if HOT.replace(now) != now {
+                KillTimer(hwnd, 2);
+                if now.1 != NONE {
+                    SetTimer(hwnd, 2, 450, None); // as on the main bar
+                }
                 InvalidateRect(hwnd, null(), 0);
             }
         }
+        WM_TIMER if wp == 2 => {
+            KillTimer(hwnd, 2);
+            rested(hwnd);
+        }
         WM_MOUSELEAVE => {
+            KillTimer(hwnd, 2);
             HOT.set((null_mut(), NONE));
             InvalidateRect(hwnd, null(), 0);
         }
+        WM_RBUTTONUP if hit(hwnd, x) == CHEV => choose(hwnd),
         WM_LBUTTONUP | WM_RBUTTONUP if (TAPP..TAPP + 64).contains(&hit(hwnd, x)) => {
             let k = (hit(hwnd, x) - TAPP) as usize;
             if let Some(&i) = icons(hwnd).get(k) {
@@ -490,6 +549,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
         }
         WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
+            KillTimer(hwnd, 2);
+            thumbs::hide_preview();
             press_button(hwnd, hit(hwnd, x), msg);
             InvalidateRect(hwnd, null(), 0);
         }
