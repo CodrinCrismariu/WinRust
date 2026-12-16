@@ -475,6 +475,20 @@ unsafe fn panel(hwnd: HWND, kind: fly::Kind) {
     fly::move_to_bar(kind, b, at_top());
 }
 
+/// Right click: the main bar's menus (empty spot, app, Start, clock), opened at this bar.
+unsafe fn right_click(hwnd: HWND, x: i32) {
+    let main = BAR.load(Relaxed) as HWND;
+    match hit(hwnd, x) {
+        NONE => fly::context_menu(0),
+        h @ (0 | CLOCK) => click(h, false, false),
+        h if h >= 1 => crate::app_menu(main, h),
+        _ => return, // the arrow and the tray icons act on the button's release
+    }
+    let mut b: RECT = zeroed();
+    GetWindowRect(hwnd, &mut b);
+    fly::menu_to_bar(b, b.left + x, at_top());
+}
+
 unsafe fn press_button(hwnd: HWND, i: i32, msg: u32) {
     match i {
         CLOCK if msg == WM_LBUTTONDOWN => panel(hwnd, fly::Kind::Cal),
@@ -543,6 +557,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let t = TAPPS.with_borrow(|t| t.get(i).map(|x| (x.hwnd, x.uid, x.cb, x.ver)));
                 t.into_iter().for_each(|t| tray_click(t, msg == WM_LBUTTONUP));
             }
+        }
+        WM_RBUTTONDOWN => {
+            KillTimer(hwnd, 2);
+            thumbs::hide_preview();
+            right_click(hwnd, x);
+            InvalidateRect(hwnd, null(), 0);
         }
         WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
             KillTimer(hwnd, 2);

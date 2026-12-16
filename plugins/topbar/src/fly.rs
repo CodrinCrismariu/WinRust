@@ -1716,6 +1716,22 @@ pub(crate) fn move_to_bar(k: Kind, bar: RECT, top: bool) {
     unsafe { SetWindowPos(FH.get(), null_mut(), x, y + sc(14), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
 }
 
+/// The menu just opened belongs to another monitor's bar: centered on screen x `cx`, kept on that monitor.
+pub(crate) fn menu_to_bar(bar: RECT, cx: i32, top: bool) {
+    if !is_open(Kind::Menu) {
+        return;
+    }
+    move_to_bar(Kind::Menu, bar, top); // height and edge
+    let w = sc(size(Kind::Menu).0);
+    let (x, y) = (menu_left(cx, w, bar), FIN.get().1);
+    FIN.set((x, y));
+    unsafe { SetWindowPos(FH.get(), null_mut(), x, y + sc(14), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+}
+
+fn menu_left(cx: i32, w: i32, bar: RECT) -> i32 {
+    (cx - w / 2).min(bar.right - w - sc(8)).max(bar.left + sc(8))
+}
+
 /// Preserve the monitor and the edge the flyout was attached to, including during its slide-in.
 unsafe fn resize_state_panel(hw: HWND, k: Kind) {
     let (w, h) = (sc(size(k).0), sc(size(k).1));
@@ -3350,6 +3366,14 @@ mod tests {
             FLY.set(None);
             DestroyWindow(hwnd);
         }
+    }
+
+    #[test]
+    fn a_menu_stays_on_the_monitor_of_its_bar() {
+        let bar = super::RECT { left: 1920, top: 1035, right: 4480, bottom: 1083 };
+        assert_eq!(super::menu_left(3000, 300, bar), 2850);
+        assert_eq!(super::menu_left(1925, 300, bar), 1920 + super::sc(8));
+        assert_eq!(super::menu_left(4470, 300, bar), 4480 - 300 - super::sc(8));
     }
 
     /// The Win button always opens Start: a press right after a close is not dropped, and a state left saying "open" with no

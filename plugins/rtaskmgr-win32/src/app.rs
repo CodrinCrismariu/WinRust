@@ -1432,7 +1432,7 @@ impl App {
             unsafe {
                 ShowWindow(h, SW_RESTORE);
                 crate::single::bring_on_screen(h);
-                winrust_common::fg::force(h as _);
+                crate::single::to_front(h as _);
             }
         }
         // up to 5 s old from the tray: fresh numbers right away

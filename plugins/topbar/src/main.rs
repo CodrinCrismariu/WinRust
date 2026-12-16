@@ -3161,6 +3161,7 @@ unsafe fn clock_texts_of(locale: u32) -> (String, String) {
 
 // ITaskbarList3::SetOverlayIcon on the Windows task band. Keep a copy; callers own the original.
 const SET_OVERLAY: u32 = WM_USER + 79;
+const SET_OVERLAY_TEXT: u32 = WM_USER + 85; // the description that follows; blocked, SetOverlayIcon failed for every app without admin rights
 
 unsafe fn set_overlay(w: HWND, icon: HICON) {
     if IsWindow(w) == 0 { return; }
@@ -3194,8 +3195,10 @@ unsafe fn task_icon(dc: HDC, icon: HICON, x: i32, y: i32, size: i32, attention: 
     }
     let badge = overlay_for(wins);
     if !badge.is_null() {
-        let d = (size * 3 / 5).max(1);
-        DrawIconEx(dc, x + size - d, y + size - d, badge, d, d, 0, null_mut(), DI_NORMAL);
+        // apps hand over a 16 px picture: drawn at that size it stays sharp, a little over the icon's corner as in Windows
+        let d = sc(16).min(size * 3 / 4).max(1);
+        let over = sc(3);
+        DrawIconEx(dc, x + size - d + over, y + size - d + over, badge, d, d, 0, null_mut(), DI_NORMAL);
     } else if attention && size >= 6 {
         let d = ((size * 2 + 2) / 5).max(5);
         let rim = (d / 8).max(1);
@@ -5017,6 +5020,7 @@ fn main() {
         // HrInit failed (E_NOTIMPL) for every app while the bar ran. DeleteTab / AddTab then come here (tray_proc).
         SetPropW(HOST.get(), wide("TaskbandHWND").as_ptr(), HOST.get());
         ChangeWindowMessageFilterEx(HOST.get(), SET_OVERLAY, MSGFLT_ALLOW, null_mut());
+        ChangeWindowMessageFilterEx(HOST.get(), SET_OVERLAY_TEXT, MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(HOST.get(), SH_MSG.get(), MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(hwnd, CALLBACK, MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(hwnd, TB_MSG.get(), MSGFLT_ALLOW, null_mut()); // explorer restarted (it runs unelevated)

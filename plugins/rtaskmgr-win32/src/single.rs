@@ -107,7 +107,7 @@ pub fn activate_existing(title: &str) -> bool {
         if m != 0 {
             PostMessageW(hwnd, m, 0, 0);
         }
-        SetForegroundWindow(hwnd);
+        to_front(hwnd);
         // Windows вправе не отдать фокус фоновому процессу — тогда хотя бы мигаем в панели задач
         let mut fi: FLASHWINFO = mem::zeroed();
         fi.cbSize = mem::size_of::<FLASHWINFO>() as u32;
@@ -117,6 +117,23 @@ pub fn activate_existing(title: &str) -> bool {
         FlashWindowEx(&mut fi);
     }
     true
+}
+
+/// Brings the window to the front. Started by the scheduled task, Windows refuses us the foreground and the window stayed
+/// under a maximized one, as if nothing had happened. So it is also put on top, which needs no permission; always, since a
+/// window can have the focus and still be covered.
+pub fn to_front(hwnd: HWND) {
+    winrust_common::fg::force(hwnd as _);
+    unsafe {
+        if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0 {
+            for after in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        if GetForegroundWindow() != hwnd {
+            SwitchToThisWindow(hwnd, TRUE);
+        }
+    }
 }
 
 /// Where a window has to move so its title bar can be reached on the monitor with this work area; None: it can already.

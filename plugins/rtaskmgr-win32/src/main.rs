@@ -88,7 +88,7 @@ fn bring_running_forward(hidden: bool) -> bool {
         }
         ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW });
         single::bring_on_screen(h);
-        winrust_common::fg::force(h as _); // a plain SetForegroundWindow is refused over another app's window (#272)
+        single::to_front(h as _); // a plain SetForegroundWindow is refused over another app's window (#272)
         true
     }
 }
@@ -392,7 +392,7 @@ fn main() {
     });
     // started by a hotkey or another process: Windows may keep it behind the app in front (#272)
     if app.win.visible() && let Some(h) = app.win.handle.hwnd() {
-        winrust_common::fg::force(h as _);
+        single::to_front(h as _);
     }
 
     // Enter — запустить, Esc — закрыть: клавиши приходят в поле ввода, до окна они не доходят
