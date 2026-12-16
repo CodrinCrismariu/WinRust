@@ -3,7 +3,7 @@
 # The files it replaces are kept in custom\backup; install.ps1 -Restore puts them back.
 param([switch]$Restore)
 $ErrorActionPreference = 'Stop'
-$files = @{ 'topbar.exe' = "$env:ProgramFiles\topbar\topbar.exe"; 'reshell.exe' = "$env:ProgramFiles\topbar\reshell.exe"; 'rust-explorer.exe' = "$env:ProgramFiles\rust-explorer\rust-explorer.exe" }
+$files = @{ 'topbar.exe' = "$env:ProgramFiles\topbar\topbar.exe"; 'reshell.exe' = "$env:ProgramFiles\topbar\reshell.exe"; 'rtaskmgr-win32.exe' = "$env:ProgramFiles\rtaskmgr\rtaskmgr-win32.exe"; 'rust-explorer.exe' = "$env:ProgramFiles\rust-explorer\rust-explorer.exe" }
 $from = if ($Restore) { "$PSScriptRoot\backup" } else { "$PSScriptRoot\out" }
 $use = @($files.Keys | Where-Object { (Test-Path "$from\$_") -and (Test-Path $files[$_]) })
 if (-not $use) { throw "nothing to install in $from" }
@@ -16,7 +16,7 @@ if (-not $Restore) {
 }
 $tasks = 'reshell', 'topbar', 'rs-overlay' # reshell first: it brings the Windows taskbar back when the bar stops
 foreach ($t in $tasks) { Stop-ScheduledTask $t -ErrorAction SilentlyContinue }
-Get-Process reshell, topbar, rs-shell, rust-explorer -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process reshell, topbar, rs-shell, rust-explorer, rtaskmgr-win32 -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 1
 try { foreach ($f in $use) { Copy-Item "$from\$f" $files[$f] -Force; "installed $f" } }
 finally { foreach ($t in 'topbar', 'rs-overlay', 'reshell') { Start-ScheduledTask $t } }

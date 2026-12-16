@@ -87,6 +87,7 @@ fn bring_running_forward(hidden: bool) -> bool {
             return false; // окна не нашли (у первой копии другой язык): лучше второе окно, чем никакого
         }
         ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW });
+        single::bring_on_screen(h);
         winrust_common::fg::force(h as _); // a plain SetForegroundWindow is refused over another app's window (#272)
         true
     }
@@ -185,6 +186,7 @@ fn main() {
     // метка окна: по ней второй запуск находит это окно, не открывая доступ к процессу (UAC-граница)
     if let Some(h) = win.handle.hwnd() {
         single::mark_window(h);
+        single::bring_on_screen(h);
     }
     let mut search = nwg::TextInput::default();
     nwg::TextInput::builder()
@@ -283,6 +285,10 @@ fn main() {
             },
             WM_SIZE => {
                 a.invalidate();
+                None
+            }
+            WM_DISPLAYCHANGE => {
+                single::bring_on_screen(hwnd); // its monitor was unplugged
                 None
             }
             WM_MOUSEMOVE => {

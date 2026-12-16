@@ -9,7 +9,7 @@ use std::{
 use winapi::{
     shared::{
         minwindef::{BOOL, FALSE, LPARAM, TRUE},
-        windef::HWND,
+        windef::{HWND, RECT},
         winerror::ERROR_ALREADY_EXISTS,
     },
     um::{
@@ -100,6 +100,7 @@ pub fn activate_existing(title: &str) -> bool {
         } else {
             ShowWindow(hwnd, SW_SHOW);
         }
+        bring_on_screen(hwnd);
         // просим приложение показать себя «по-своему» (свежие цифры, сброс таймера); из процесса с низкой
         // целостностью UIPI это сообщение может не дойти — тогда работает ShowWindow выше
         let m = RegisterWindowMessageW(wide(ACTIVATE).as_ptr());
@@ -118,6 +119,36 @@ pub fn activate_existing(title: &str) -> bool {
     true
 }
 
+/// Where a window has to move so its title bar can be reached on the monitor with this work area; None: it can already.
+fn rescue(win: &RECT, work: &RECT) -> Option<(i32, i32)> {
+    let (w, h) = (win.right - win.left, win.bottom - win.top);
+    let across = win.right.min(work.right) - win.left.max(work.left);
+    let reachable = across >= w.min(150) && win.top >= work.top - 8 && win.top + 16 <= work.bottom;
+    (!reachable).then(|| (win.left.min(work.right - w).max(work.left), win.top.min(work.bottom - h).max(work.top)))
+}
+
+/// The saved place may be on a monitor that has been unplugged since: the window then opened where nobody could see it, and
+/// every further launch only activated that one. Moves it to the nearest monitor there is.
+pub fn bring_on_screen(hwnd: HWND) {
+    unsafe {
+        if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 {
+            return; // Windows places these itself
+        }
+        let (mut r, mut mi): (RECT, MONITORINFO) = (mem::zeroed(), mem::zeroed());
+        mi.cbSize = mem::size_of::<MONITORINFO>() as u32;
+        if GetWindowRect(hwnd, &mut r) == 0 {
+            return;
+        }
+        let title = RECT { bottom: r.top + 32, ..r };
+        if GetMonitorInfoW(MonitorFromRect(&title, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+            return;
+        }
+        if let Some((x, y)) = rescue(&r, &mi.rcWork) {
+            SetWindowPos(hwnd, ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
 /// Идентификатор сообщения «покажи окно» для уже работающего экземпляра. 0 — не зарегистрировалось.
 pub fn activate_message() -> u32 {
     unsafe { RegisterWindowMessageW(wide(ACTIVATE).as_ptr()) }
@@ -126,6 +157,22 @@ pub fn activate_message() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_on_an_unplugged_monitor_comes_back() {
+        let at = |left, top| RECT { left, top, right: left + 1016, bottom: top + 779 };
+        let main = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+        assert_eq!(rescue(&at(2591, -50), &main), Some((904, 0))); // the second monitor was on the right
+        assert_eq!(rescue(&at(-1500, 300), &main), Some((0, 253)));
+        assert_eq!(rescue(&at(300, 1020), &main), Some((300, 253))); // the title bar under the taskbar
+        assert_eq!(rescue(&at(300, 100), &main), None);
+        assert_eq!(rescue(&at(1700, 100), &main), None); // partly off on purpose: left alone
+        assert_eq!(rescue(&at(-8, -8), &main), None);
+        let second = RECT { left: 1920, top: -357, right: 4480, bottom: 1035 };
+        assert_eq!(rescue(&at(2591, -50), &second), None);
+        let small = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+        assert_eq!(rescue(&at(2591, -50), &small), Some((0, 0))); // larger than the screen: the corner stays visible
+    }
 
     #[test]
     fn mutex_is_taken_only_once() {

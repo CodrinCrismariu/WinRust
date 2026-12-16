@@ -11,9 +11,10 @@ Personal changes on top of [WinRust](https://github.com/Lemxy/WinRust) **v0.8.3*
 - **Win+E, Win+D, Win+I and friends** are handled in one place, so a plain E after a click on the bar no longer opens the file
   manager. This is [pull request 593](https://github.com/Lemxy/WinRust/pull/593) by theguy000, not merged upstream yet.
 - **System icons:** even gaps between language, wifi, volume, battery and clock.
+- **Task Manager:** comes back to a connected screen when the monitor it was last on is gone.
 - **Quick settings:** no live captions tile.
 - **File manager:** uses the icon of Windows' own Explorer, copied from the local PC by `explorer-icon.ps1`.
-- **Build:** `topbar` and `reshell` also build with the GNU/LLVM toolchain, without Visual Studio.
+- **Build:** `topbar`, `reshell` and `rtaskmgr-win32` also build with the GNU/LLVM toolchain, without Visual Studio.
 - **`settings/`:** my bar settings (24 px app icons, Windows 11 dark style, tile order, hidden buttons).
 
 ## Build and install
@@ -32,6 +33,16 @@ powershell -ExecutionPolicy Bypass -File custom\install.ps1 -Restore   # back to
 Rust for `x86_64-pc-windows-gnullvm` (`rustup`, `cargo`) and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) unpacked in `mingw`.
 
 `install.ps1` turns WinRust's automatic updates off, because an update would replace these files.
+
+## Protection
+
+```powershell
+powershell -ExecutionPolicy Bypass -File custom\protect.ps1 -Save      # as administrator, after every install or change
+```
+
+copies the installed programs, tasks and settings to `C:\Program Files\WinRust-backup` and excludes exactly those program files
+from Microsoft Defender, which has mistaken the WinRust installer for a trojan. **Repair WinRust** in the Start menu (or
+`protect.ps1 -Restore`) puts back whatever is missing; `protect.ps1 -Unprotect` removes the exclusions.
 
 ## Moving to a newer WinRust
 

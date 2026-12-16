@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds topbar.exe, reshell.exe and the re-iconed rust-explorer.exe into custom/out. Git Bash, no admin.
+# Builds topbar.exe, reshell.exe, rtaskmgr-win32.exe and the re-iconed rust-explorer.exe into custom/out. Git Bash, no admin.
 # Uses the portable toolchain in $TOOLCHAIN (default: ../toolchain next to the repo) when there is one, else cargo from PATH.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; root="$(dirname "$here")"
@@ -9,7 +9,7 @@ if [ -d "$T/cargo/bin" ]; then
   m="$(ls -d "$T"/mingw/*/ | head -1)"; export PATH="$T/cargo/bin:${m}bin:$PATH"
   export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
 fi
-cd "$root"; cargo build --release --locked -p topbar -p reshell
-mkdir -p "$here/out"; cp target/release/{topbar,reshell}.exe "$here/out/"
+cd "$root"; cargo build --release --locked -p topbar -p reshell -p rtaskmgr-win32
+mkdir -p "$here/out"; cp target/release/{topbar,reshell,rtaskmgr-win32}.exe "$here/out/"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$here/explorer-icon.ps1")"
 ls -la "$here/out"

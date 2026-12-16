@@ -25,7 +25,7 @@ struct Guid(u32, u16, u16, [u8; 8]);
 const IID_IDXGIFACTORY1: Guid = Guid(0x770aae78, 0xf26f, 0x4dba, [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87]);
 const IID_ID3D12DEVICE: Guid = Guid(0x189819f1, 0x1db6, 0x4b57, [0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7]);
 
-#[link(name = "dxgi")]
+#[link(name = "dxgi", kind = "raw-dylib")] // raw: the MinGW dxgi library also lists the D3DKMT functions below, which the dll does not have
 unsafe extern "system" {
     fn CreateDXGIFactory1(riid: *const Guid, out: *mut *mut c_void) -> i32;
 }
