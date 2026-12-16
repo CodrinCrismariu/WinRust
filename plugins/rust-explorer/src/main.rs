@@ -672,6 +672,17 @@ fn desktop_scale() -> u32 {
         .filter(|v| [75, 85, 100, 125].contains(v))
         .unwrap_or(if small_marker().exists() { 75 } else { 100 })
 }
+/// The icon size Windows itself uses on the desktop (Ctrl + wheel there; 48 unless changed), before our own scale and the DPI.
+fn desktop_icon_base() -> i32 {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let (mut v, mut n) = (0u32, size_of::<u32>() as u32);
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, w(r"Software\Microsoft\Windows\Shell\Bags\1\Desktop").as_ptr(), w("IconSize").as_ptr(), RRF_RT_REG_DWORD, ptr::null_mut(), &mut v as *mut _ as _, &mut n) };
+    if r == 0 && v > 0 { v.clamp(32, 96) as i32 } else { 48 }
+}
+/// Size of the desktop's icons in pixels.
+fn desktop_icon_px() -> i32 { ui::sc((desktop_icon_base() * desktop_scale() as i32 + 50) / 100).max(1) }
+/// Cell (width, height) for an icon size: room for the icon and two lines of text.
+fn desktop_cell(icon: i32) -> (i32, i32) { ((icon + 40).max(88), icon + 64) }
 /// Fit one more usable row when the remaining desktop height is nearly a full icon cell.
 fn desktop_row_spacing(height: i32, desired: i32) -> i32 {
     if height <= 0 || desired <= 0 { return desired; }
@@ -681,7 +692,8 @@ fn desktop_row_spacing(height: i32, desired: i32) -> i32 {
 }
 fn set_desktop_spacing(list: HWND) -> bool {
     let scale = desktop_scale() as i32;
-    let (cx, desired_cy) = ((88 * scale + 50) / 100, (96 * scale + 50) / 100);
+    let cell = desktop_cell(desktop_icon_base());
+    let (cx, desired_cy) = ((cell.0 * scale + 50) / 100, (cell.1 * scale + 50) / 100);
     // the list spans every monitor (#125): rows are fitted to the primary monitor's free height, where desk::Grid starts
     let height = (unsafe { GetSystemMetrics(SM_CYSCREEN) }) - desk_top() - desk_bottom();
     let cy = desktop_row_spacing(height, ui::sc(desired_cy));
@@ -700,7 +712,7 @@ thread_local! {
 unsafe fn desktop_icon(system_index: i32) -> i32 {
     if system_index < 0 { return I_IMAGENONE; }
     if let Some(index) = DESK_ICON_MAP.with_borrow(|map| map.get(&system_index).copied()) { return index; }
-    let px = ui::sc((32 * desktop_scale() as i32 + 50) / 100).max(1);
+    let px = desktop_icon_px();
     let mut icon = desk_icons::build_hd_hicon(system_index, px);
     if icon.is_null() {
         let mut fi: SHFILEINFOW = std::mem::zeroed();
@@ -719,7 +731,7 @@ unsafe fn desktop_icon(system_index: i32) -> i32 {
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn apply_icon_size(list: HWND) {
     let scale = desktop_scale() as i32;
-    let px = ui::sc((32 * scale + 50) / 100).max(1);
+    let px = desktop_icon_px();
     desk_icons::clear_cache(px);
     desk_alpha::clear_label_cache();
     let il = ImageList_Create(px, px, ILC_COLOR32 | ILC_MASK, 64, 64);
@@ -1044,6 +1056,18 @@ fn icon_of(p: &PathBuf, dir: bool) -> i32 {
     let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | if own { 0 } else { SHGFI_USEFILEATTRIBUTES };
     unsafe { SHGetFileInfoW(w(&p.to_string_lossy()).as_ptr(), attr, &mut fi, size_of::<SHFILEINFOW>() as u32, flags) };
     fi.iIcon
+}
+
+/// Looks up the icon of row `i` if it has none yet, and returns it (-1: no such row). Asking the shell can dispatch other
+/// messages of ours, which use ST as well, so this must be called while ST is not borrowed.
+fn row_icon(i: usize) -> i32 {
+    let row = ST.with(|c| c.try_borrow().ok().and_then(|st| st.rows.get(i).map(|r| (r.icon, r.hdr, r.name.clone(), st.dir.join(&r.name), r.dir))));
+    let Some((mut icon, hdr, name, path, dir)) = row else { return -1 };
+    if icon < 0 && !hdr {
+        icon = icon_of(&path, dir);
+        ST.with(|c| if let Ok(mut st) = c.try_borrow_mut() && let Some(r) = st.rows.get_mut(i).filter(|r| r.name == name) { r.icon = icon; });
+    }
+    icon
 }
 
 /// The tabs are painted by the chrome window from State.tabs: "setting a tab's text" is just a repaint.
@@ -2360,12 +2384,20 @@ mod desk {
         let mut p = POINT { x: 0, y: 0 };
         put(list, LVM_GETITEMPOSITION, i, &mut p as *mut _ as isize);
         let o = origin();
-        (p.x - o.0, p.y - o.1)
+        (p.x - inset(list) - o.0, p.y - o.1)
+    }
+
+    /// The list counts an item's place from its icon, the grid from its cell, with the icon in the middle of it.
+    fn inset(list: HWND) -> i32 {
+        let (mut ix, mut iy) = (0, 0);
+        let il = put(list, LVM_GETIMAGELIST, LVSIL_NORMAL as usize, 0);
+        if il == 0 || unsafe { ImageList_GetIconSize(il as _, &mut ix, &mut iy) } == 0 { return 0; }
+        ((put(list, LVM_GETITEMSPACING, 0, 0) & 0xFFFF) as i32 - ix).max(0) / 2
     }
 
     fn set_pos(list: HWND, i: usize, (x, y): (i32, i32)) {
         let o = origin();
-        let p = POINT { x: x + o.0, y: y + o.1 };
+        let p = POINT { x: x + inset(list) + o.0, y: y + o.1 };
         put(list, LVM_SETITEMPOSITION32, i, &p as *const _ as isize);
     }
 
@@ -2479,12 +2511,7 @@ mod desk {
     /// Moves icons that OLE cannot drag: waits for the button, then places them.
     pub fn drag_icon(h: HWND, list: HWND) {
         let first = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
-        let sys_idx = ST.with_borrow_mut(|st| {
-            let dir = st.dir.clone();
-            let r = st.rows.get_mut(usize::try_from(first).ok()?)?;
-            if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
-            Some(r.icon)
-        }).unwrap_or(-1);
+        let sys_idx = usize::try_from(first).map_or(-1, row_icon);
         unsafe {
             SetCapture(h as _);
             let mut m: MSG = std::mem::zeroed();
@@ -2793,7 +2820,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     edit = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, 0, 0, 0, 0, tab, 0 as _, inst, ptr::null());
                     EDIT_OLD.store(SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed);
                 }
-                let view = if desk() { LVS_ICON | WS_CLIPCHILDREN } else { LVS_REPORT };
+                // no scrolling on the desktop, as in Explorer: one long label at the bottom of the only screen scrolled every icon up,
+                // the top row left the screen, and plugging a monitor back in did not undo it
+                let view = if desk() { LVS_ICON | LVS_NOSCROLL | WS_CLIPCHILDREN } else { LVS_REPORT };
                 let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | view | if desk() { 0 } else { LVS_OWNERDATA } | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
                 put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
                 let mut fi: SHFILEINFOW = std::mem::zeroed();
@@ -3022,6 +3051,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     }
                     LVN_GETDISPINFOW => {
                         let it = &mut (*(lp as *mut NMLVDISPINFOW)).item;
+                        if it.mask & LVIF_IMAGE != 0 && !ST.with(|c| c.try_borrow().is_ok_and(|st| st.thumbs)) {
+                            let icon = usize::try_from(it.iItem).map_or(-1, row_icon); // before ST is borrowed, see there
+                            if desk() { desktop_icon(icon); }
+                        }
                         // a request that arrives while ST is borrowed is skipped; the list repaints later
                         ST.with(|c| {
                             let Ok(mut st) = c.try_borrow_mut() else { return };
@@ -3045,7 +3078,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                                 }
                                 it.iImage = if r.thumb >= 0 { r.thumb } else { I_IMAGENONE };
                             } else if it.mask & LVIF_IMAGE != 0 {
-                                if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
+                                if r.icon < 0 && drives { r.icon = icon_of(&dir.join(&r.name), r.dir); }
                                 it.iImage = if desk() { desktop_icon(r.icon) } else { r.icon };
                             }
                         });
@@ -3124,13 +3157,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             if desk() { let p = (*(lp as *const NMLISTVIEW)).ptAction; desk::drag_start((p.x, p.y)); }
                             let drag_bmp = if desk() {
                                 let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
-                                let sys = ST.with_borrow_mut(|st| {
-                                    let dir = st.dir.clone();
-                                    let r = st.rows.get_mut(usize::try_from(i).ok()?)?;
-                                    if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
-                                    Some(r.icon)
-                                }).unwrap_or(-1);
-                                let px = ui::sc((32 * desktop_scale() as i32 + 50) / 100).max(1);
+                                let sys = usize::try_from(i).map_or(-1, row_icon);
+                                let px = desktop_icon_px();
                                 (sys >= 0).then(|| desk_icons::make_drag_hbitmap(sys, px, paths.len()))
                             } else { None };
                             let r = sh::drag(h, list as _, &paths, drag_bmp);
@@ -3504,6 +3532,9 @@ mod tests {
         assert_eq!(cy, 79);
         assert_eq!(1038 / cy, 13);
         assert_eq!(super::desktop_row_spacing(120, 96), 96); // do not squeeze short views excessively
+        assert_eq!(super::desktop_cell(32), (88, 96));
+        let (cx, cy) = super::desktop_cell(48); // Windows' default size
+        assert_eq!((cx, super::desktop_row_spacing(1032, cy)), (88, 103));
     }
 
     #[test]

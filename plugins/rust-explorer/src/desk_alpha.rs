@@ -73,6 +73,7 @@ thread_local! {
     static ATTACHED: Cell<bool> = const { Cell::new(false) };
     static LIVE_MODE: Cell<bool> = const { Cell::new(false) };
     static RENDERING: Cell<bool> = const { Cell::new(false) };
+    static AGAIN: Cell<bool> = const { Cell::new(false) }; // something asked to draw while we were drawing
     static SUPPRESS_POST: Cell<bool> = const { Cell::new(false) };
     static STATE: RefCell<DeskState> = RefCell::new(DeskState { hot: -1, ..Default::default() });
     static SURFACE: RefCell<Surface> = RefCell::new(Surface::default());
@@ -168,7 +169,7 @@ unsafe fn desktop_icon_font() -> (String, i32) {
 unsafe fn label_font_px() -> f32 {
     let (_, base_h) = desktop_icon_font();
     let gentle = 1.0 + (crate::desktop_scale() as f32 - 100.0) * 0.004;
-    (base_h as f32 * gentle * 0.88).clamp(10.5, 22.0)
+    (base_h as f32 * gentle).clamp(10.5, 22.0)
 }
 
 unsafe fn open_gp_font(font_px: f32) -> Option<(*mut GpFontFamily, *mut GpFont)> {
@@ -296,7 +297,7 @@ pub unsafe fn set_live(h: HWND, list: HWND, active: bool, cutouts: Vec<RECT>) {
     let changed = STATE.with_borrow_mut(|s| { let ch = was != active || !rects_eq(&s.cutouts, &cutouts); s.cutouts = cutouts; s.pending = false; ch });
     LIVE_MODE.set(active);
     if !changed { return; }
-    SURFACE.with_borrow_mut(|s| s.ready = false);
+    mark_stale();
     let ex = GetWindowLongPtrW(list, GWL_EXSTYLE);
     if active {
         if !was {
@@ -311,7 +312,7 @@ pub unsafe fn set_live(h: HWND, list: HWND, active: bool, cutouts: Vec<RECT>) {
     }
 }
 
-pub unsafe fn invalidate_wallpaper(list: HWND) { SURFACE.with_borrow_mut(|s| s.ready = false); request_render(list); }
+pub unsafe fn invalidate_wallpaper(list: HWND) { mark_stale(); request_render(list); }
 
 pub unsafe fn request_render(list: HWND) {
     if list.is_null() || !ATTACHED.get() || SUPPRESS_POST.get() { return; }
@@ -333,17 +334,22 @@ pub unsafe fn attach(list: HWND) { ATTACHED.set(true); SetWindowSubclass(list, S
 
 // ---------- Dirty-Rect Compositor ----------
 
+/// The surface has to be drawn anew. Callable from a message that arrives in the middle of drawing.
+fn mark_stale() {
+    SURFACE.with(|s| match s.try_borrow_mut() {
+        Ok(mut s) => s.ready = false,
+        Err(_) => AGAIN.set(true),
+    });
+}
+
 struct RenderGuard;
 impl Drop for RenderGuard { fn drop(&mut self) { RENDERING.set(false); } }
 
 unsafe fn refresh_layout(list: HWND, cw: i32, ch: i32) {
-    let rows_snap: Vec<(String, i32)> = ST.with(|c| {
-        let Ok(mut st) = c.try_borrow_mut() else { return vec![] };
-        let crate::State { dir, rows, .. } = &mut *st;
-        rows.iter_mut().map(|r| { if r.icon < 0 && !r.hdr { r.icon = crate::icon_of(&dir.join(&r.name), r.dir); } (shown_name(&r.name, true), r.icon) }).collect()
-    });
-    let (scale, font_px) = (crate::desktop_scale() as i32, label_font_px());
-    let icon_px = ui::sc((32 * scale + 50) / 100).max(1);
+    // looking an icon up can dispatch other messages of ours, which use ST too: not while it is borrowed
+    for i in 0..ST.with(|c| c.try_borrow().map_or(0, |st| st.rows.len())) { crate::row_icon(i); }
+    let rows_snap: Vec<(String, i32)> = ST.with(|c| c.try_borrow().map_or_else(|_| vec![], |st| st.rows.iter().map(|r| (shown_name(&r.name, true), r.icon)).collect()));
+    let (icon_px, font_px) = (crate::desktop_icon_px(), label_font_px());
     let sp = put(list, LVM_GETITEMSPACING, 0, 0) as u32;
     let (cell_w, cell_h) = (((sp & 0xFFFF) as i32).max(icon_px + ui::sc(28)), ((sp >> 16) as i32).max(icon_px + ui::sc(36)));
     let count = (put(list, LVM_GETITEMCOUNT, 0, 0).max(0) as usize).min(rows_snap.len());
@@ -402,7 +408,17 @@ unsafe fn fill_bg_dirty(surf: &mut Surface, dirty: RECT, live: bool, cutouts: &[
 }
 
 unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: Option<HDC>) {
-    if list.is_null() || IsWindowVisible(list) == 0 || RENDERING.replace(true) { return; }
+    if list.is_null() || IsWindowVisible(list) == 0 { return; }
+    if RENDERING.replace(true) { AGAIN.set(true); return; } // from a message dispatched while we draw: once more afterwards
+    AGAIN.set(false);
+    render_now(list, dirty_opt, paint_dc);
+    if AGAIN.take() {
+        STATE.with_borrow_mut(|s| s.pending = false); // the message that was pending came while we drew
+        request_render(list);
+    }
+}
+
+unsafe fn render_now(list: HWND, dirty_opt: Option<RECT>, paint_dc: Option<HDC>) {
     let _guard = RenderGuard;
     let mut cr: RECT = std::mem::zeroed();
     if GetClientRect(list, &mut cr) == 0 || cr.right <= 0 || cr.bottom <= 0 { return; }
@@ -431,6 +447,10 @@ unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: Option<HDC>
     let dirty = if need_full { full } else { rect_clamp(dirty_opt.unwrap_or(full), cw, ch) };
     if rect_empty(dirty) { return; }
 
+    // before the surface is borrowed: the shell dispatches messages while it reads an icon, a paint among them, and the
+    // desktop ended with "already mutably borrowed"
+    for idx in items.iter().map(|it| it.sys_idx).chain(drag_ghost.map(|g| g.0)) { desk_icons::ensure_cached(idx, icon_px); }
+
     SURFACE.with_borrow_mut(|surf| {
         if !surf.ensure(cw, ch) { return; }
         let was_ready = surf.ready;
@@ -454,7 +474,7 @@ unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: Option<HDC>
                     else if it.sel { draw_rounded_rect(g, it.tile, rad, 0x3DFF_FFFF, Some((0x7AFF_FFFF, 1.0))); }
                     else if is_hot { draw_rounded_rect(g, it.tile, rad, 0x24FF_FFFF, Some((0x3DFF_FFFF, 1.0))); }
 
-                    let gp_icon = desk_icons::ensure_cached(it.sys_idx, icon_px);
+                    let gp_icon = desk_icons::cached(it.sys_idx, icon_px);
                     if !gp_icon.is_null() { GdipDrawImageRectI(g, gp_icon as *mut GpImage, it.cx - icon_px / 2, it.iy, icon_px, icon_px); }
                     if !(edit_snap.is_some() && it.sel) {
                         if let Some((lbl, lw, lh, _, pad)) = ensure_label(&it.name, it.max_lbl_w, font_px, if it.sel { 3 } else { 2 }) {
@@ -467,7 +487,7 @@ unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: Option<HDC>
                     if rects_intersect(rect_inflate(mr, 2), eff) { draw_crisp_marquee(g, mr, accent); }
                 }
                 if let Some((sys_idx, gx, gy)) = drag_ghost {
-                    let gp = desk_icons::ensure_cached(sys_idx, icon_px);
+                    let gp = desk_icons::cached(sys_idx, icon_px);
                     let mut ia: *mut GpImageAttributes = ptr::null_mut();
                     if !gp.is_null() && GdipCreateImageAttributes(&mut ia) == 0 && !ia.is_null() {
                         let cm = ColorMatrix { m: [1.0,0.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0,0.0, 0.0,0.0,1.0,0.0,0.0, 0.0,0.0,0.0,0.72,0.0, 0.0,0.0,0.0,0.0,1.0] };
@@ -568,7 +588,7 @@ unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM,
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
                 let hdc = BeginPaint(h, &mut ps);
                 if !hdc.is_null() {
-                    let ready = SURFACE.with_borrow(|s| s.ready);
+                    let ready = SURFACE.with(|s| s.try_borrow().is_ok_and(|s| s.ready));
                     render_core(h, (ready && !rect_empty(ps.rcPaint)).then_some(ps.rcPaint), Some(hdc));
                 }
                 EndPaint(h, &ps);
@@ -577,7 +597,7 @@ unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM,
         }
         WM_PRINTCLIENT if !LIVE_MODE.get() => { if !(wp as HDC).is_null() { render_core(h, None, Some(wp as HDC)); } return 0; }
         WM_DESK_RENDER => { render_core(h, None, None); return 0; }
-        WM_SIZE => { let r = DefSubclassProc(h, m, wp, lp); SURFACE.with_borrow_mut(|s| s.ready = false); render_core(h, None, None); return r; }
+        WM_SIZE => { let r = DefSubclassProc(h, m, wp, lp); mark_stale(); render_core(h, None, None); return r; }
         WM_LBUTTONDOWN => {
             let hit = hit_item(h, pt);
             if hit < 0 {

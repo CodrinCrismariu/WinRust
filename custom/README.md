@@ -11,10 +11,11 @@ Personal changes on top of [WinRust](https://github.com/Lemxy/WinRust) **v0.8.3*
 - **Win+E, Win+D, Win+I and friends** are handled in one place, so a plain E after a click on the bar no longer opens the file
   manager. This is [pull request 593](https://github.com/Lemxy/WinRust/pull/593) by theguy000, not merged upstream yet.
 - **System icons:** even gaps between language, wifi, volume, battery and clock.
+- **Desktop:** the icons no longer scroll up and lose their top row when a monitor is unplugged or a label is long. They follow the icon size set in Windows (48 px by default, was a fixed 32), with labels at Windows' size, and the desktop no longer crashes at start while it reads icons.
 - **Task Manager:** comes back to a connected screen when the monitor it was last on is gone.
 - **Quick settings:** no live captions tile.
 - **File manager:** uses the icon of Windows' own Explorer, copied from the local PC by `explorer-icon.ps1`.
-- **Build:** `topbar`, `reshell` and `rtaskmgr-win32` also build with the GNU/LLVM toolchain, without Visual Studio.
+- **Build:** `topbar`, `reshell`, `rtaskmgr-win32` and `rust-explorer` also build with the GNU/LLVM toolchain, without Visual Studio.
 - **`settings/`:** my bar settings (24 px app icons, Windows 11 dark style, tile order, hidden buttons).
 
 ## Build and install

@@ -292,11 +292,10 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
         }
         CDDS_ITEMPREPAINT => {
             let i = cd.nmcd.dwItemSpec;
+            row_icon(i);
             let row = ST.with(|c| {
-                let mut st = c.try_borrow_mut().ok()?;
-                let State { dir, rows, .. } = &mut *st;
-                let r = rows.get_mut(i)?;
-                if r.icon < 0 && !r.hdr { r.icon = icon_of(&dir.join(&r.name), r.dir); }
+                let st = c.try_borrow().ok()?;
+                let r = st.rows.get(i)?;
                 Some((r.name.clone(), r.dir, r.time, r.size, r.icon, r.hdr))
             });
             let Some((name, is_dir, time, size, icon, hdr)) = row else { return CDRF_DODEFAULT as isize };

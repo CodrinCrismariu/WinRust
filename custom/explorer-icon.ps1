@@ -1,4 +1,4 @@
-# Writes out\rust-explorer.exe: the installed WinRust file manager with the icon of this PC's own C:\Windows\explorer.exe.
+# Writes out\rust-explorer.exe: the WinRust file manager ($Source: the installed one, or the one just built) with the icon of this PC's own C:\Windows\explorer.exe.
 # The icon belongs to Microsoft, so it is read from the local Windows and never stored in this repository. No admin needed.
 param([string]$Source = "$env:ProgramFiles\rust-explorer\rust-explorer.exe", [string]$Out = "$PSScriptRoot\out\rust-explorer.exe")
 $ErrorActionPreference = 'Stop'

@@ -121,9 +121,16 @@ pub unsafe fn clear_cache(new_px: i32) {
     CACHE.with_borrow_mut(|m| m.clear());
 }
 
+/// The icon if it has been read already (null otherwise); never waits for the shell.
+pub(crate) fn cached(idx: i32, px: i32) -> *mut GpBitmap {
+    CACHE.with_borrow(|m| m.get(&idx).filter(|c| c.px == px).map_or(ptr::null_mut(), |c| c.gp))
+}
+
+/// Reads the icon if need be. The shell may dispatch window messages meanwhile: no RefCell may be borrowed here.
 pub(crate) unsafe fn ensure_cached(idx: i32, px: i32) -> *mut GpBitmap {
     if idx < 0 { return ptr::null_mut(); }
-    if let Some(gp) = CACHE.with_borrow(|m| m.get(&idx).filter(|c| c.px == px).map(|c| c.gp)) { return gp; }
+    let gp = cached(idx, px);
+    if !gp.is_null() { return gp; }
     let Some((_buf, gp)) = build_scaled(idx, px) else { return ptr::null_mut() };
     CACHE.with_borrow_mut(|m| { m.insert(idx, CachedIcon { px, gp, _buf }); });
     gp
