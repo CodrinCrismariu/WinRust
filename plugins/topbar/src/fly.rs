@@ -1610,6 +1610,15 @@ pub fn context_menu(x: i32) {
     });
 }
 
+/// Windows hands the focus on when a window goes away, and that can arrive just after a menu took it: for this long (ms) a
+/// menu that loses the focus without a click takes it back instead of closing unseen.
+const MENU_SETTLE: u64 = 400;
+
+unsafe fn menu_settles() -> bool {
+    let pressed = [VK_LBUTTON, VK_MBUTTON].iter().any(|&b| GetAsyncKeyState(b as i32) < 0);
+    !pressed && now_ms().saturating_sub(T0.get()) < MENU_SETTLE
+}
+
 /// Starts the fade-out of the open flyout (it stays as a ghost window until the fade ends).
 pub fn close() {
     let h = FH.replace(null_mut());
@@ -3003,6 +3012,8 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             // down: keep Start open so the drop can land on it, and close once the button is up (timer 6).
             if k == Kind::Start && GetAsyncKeyState(VK_LBUTTON as i32) < 0 {
                 SetTimer(hw, 6, 150, None);
+            } else if k == Kind::Menu && menu_settles() {
+                SetTimer(hw, 7, 30, None);
             } else {
                 DEACT.set((Some(k), now_ms()));
                 close();
@@ -3014,6 +3025,16 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 if GetForegroundWindow() != hw {
                     close();
                 }
+            }
+        }
+        WM_TIMER if wp == 7 => {
+            if GetForegroundWindow() == hw {
+                KillTimer(hw, 7);
+            } else if menu_settles() {
+                force_fg(hw);
+            } else {
+                KillTimer(hw, 7);
+                close(); // the other window keeps the focus: nothing would close the menu later
             }
         }
         WM_DROPFILES => on_files(hw, wp as HDROP),
@@ -3418,6 +3439,22 @@ mod tests {
 #[cfg(test)]
 mod tile_tests {
     use super::*;
+
+    /// A menu that loses the focus right after it opened, without a click, stays; later, or by a click elsewhere, it closes.
+    #[test]
+    fn a_menu_survives_losing_the_focus_as_it_opens() {
+        unsafe {
+            SetProcessDPIAware();
+            init(GetModuleHandleW(null()));
+            menu(300, None, vec![MItem::new("a")], |_| {});
+            SendMessageW(FH.get(), WM_ACTIVATE, 0, 0);
+            assert!(is_open(Kind::Menu), "another window took the focus back while the menu was opening");
+            T0.set(now_ms() - MENU_SETTLE);
+            SendMessageW(FH.get(), WM_ACTIVATE, 0, 0);
+            assert!(!is_open(Kind::Menu), "an open menu closes when it loses the focus");
+            close_now();
+        }
+    }
 
     #[test]
     fn saved_order_survives_junk_and_moves() {

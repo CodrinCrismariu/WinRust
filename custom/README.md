@@ -6,6 +6,7 @@ Personal changes on top of [WinRust](https://github.com/Lemxy/WinRust) **v0.8.3*
 
 - **Second monitor:** resting the mouse on an app shows its live window previews, as on the main bar.
 - **Second monitor:** the hidden icons arrow looks like the main bar's and opens the hidden icons there. Right click chooses that monitor's own icons.
+- A menu of the bar no longer closes unseen when another window takes the focus back just as it opens (`MENU_SETTLE` in `fly.rs`).
 - **Second monitor:** right click opens the same menus as on the main bar (empty spot, app, Start, clock).
 - **App badges:** the red dot or count an app puts on its button (from upstream 0.8.4, #541), in its own 16 px size; apps no longer get an error for it.
 - **Second monitor:** buttons and tray icons have the main bar's spacing.
